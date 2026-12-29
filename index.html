@@ -251,28 +251,117 @@
       updateSync();
     }
 
-    async function loginStudent(rawC, rawN) {
-      const err = document.getElementById('auth-error'); err.hidden = true;
-      const code = normClass(rawC), nick = normNick(rawN);
-      if (code.length < 2 || nick.length < 2) { err.textContent = 'Podaj kod klasy i nick.'; err.hidden = false; return; }
-      const cls = ensureClass(code);
-      if (endpointUrl) {
+ async function syncProgress(st) {
+  persist();
+  if (!currentSession || !endpointUrl) return;
+  const payload = {
+    action: 'save_progress',
+    class_code: currentSession.classCode,
+    student_nick: currentSession.nick,
+    visits: st.visits,
+    exercises_done: st.exercisesDone,
+    correct_count: st.correctCount,
+    gap_score: st.gapScore,
+    ai_count: st.aiCount,
+    ai_score_sum: st.aiScoreSum,
+    last_sentence: st.lastSentence,
+    sm2: st.sm2,
+    error_inbox: st.errorInbox
+  };
+  try {
+    const r = await fetch(endpointUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if (!d.ok) enqueue(payload);
+  } catch (e) {
+    enqueue(payload);
+  }
+  updateSync();
+}
+
+async function loginStudent(rawC, rawN) {
+  const err = document.getElementById('auth-error');
+  const btn = document.querySelector('#student-login-form button[type="submit"]');
+  err.hidden = true;
+
+  const code = normClass(rawC);
+  const nick = normNick(rawN);
+  if (code.length < 2 || nick.length < 2) {
+    err.textContent = 'Podaj poprawny kod klasy (min. 2 znaki) i nick (min. 2 znaki).';
+    err.hidden = false;
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Łączenie...';
+  }
+
+  try {
+    const cls = ensureClass(code);
+
+    if (endpointUrl) {
+      try {
+        const url = \`${endpointUrl}?action=student_pack&class_code=${encodeURIComponent(code)}&nick=${encodeURIComponent(nick)}\`;
+        const r = await fetch(url);
+        const text = await r.text();
+        let d = null;
         try {
-          const r = await fetch(\`${endpointUrl}?action=student_pack&class_code=${encodeURIComponent(code)}&nick=${encodeURIComponent(nick)}\`);
-          const d = await r.json();
-          if (!d.ok) { err.textContent = d.error || 'Błąd klasy.'; err.hidden = false; return; }
+          d = JSON.parse(text);
+        } catch (parseErr) {
+          console.warn('Odpowiedź serwera nie jest JSON-em:', text.slice(0, 200));
+        }
+
+        if (d && d.ok === false) {
+          err.textContent = d.error || 'Nieprawidłowy lub zamknięty kod klasy.';
+          err.hidden = false;
+          return;
+        }
+        if (d && d.ok === true) {
           cls.className = d.className || cls.className;
-          if (d.words?.length) cls.words = d.words;
-        } catch (e) {}
+          if (Array.isArray(d.words) && d.words.length) cls.words = d.words;
+          if (Array.isArray(d.gapSets) && d.gapSets.length) {
+            cls.gapSets = d.gapSets.map(g => ({
+              set_id: g.set_id,
+              words: JSON.parse(g.words_json || '[]'),
+              sentences: JSON.parse(g.sentences_json || '[]'),
+              answers: JSON.parse(g.answers_json || '[]'),
+              distractors: JSON.parse(g.distractors_json || '[]')
+            }));
+          }
+        }
+      } catch (netErr) {
+        console.warn('Błąd sieci przy pobieraniu klasy — wchodzę w tryb offline:', netErr);
       }
-      const st = ensureStudent(code, nick);
-      st.visits += 1;
-      currentSession = { classCode: code, nick };
-      currentView = 'dashboard';
-      safeSet(STORAGE_KEYS.SESSION, JSON.stringify(currentSession));
-      await syncProgress(st);
-      render();
     }
+
+    const st = ensureStudent(code, nick);
+    st.visits = (Number(st.visits) || 0) + 1;
+
+    // Najpierw zapisujemy sesję i przełączamy widok (nie czekamy na syncProgress!)
+    currentSession = { classCode: code, nick };
+    currentView = 'dashboard';
+    safeSet(STORAGE_KEYS.SESSION, JSON.stringify(currentSession));
+    persist();
+    render();
+
+    // Synchronizacja w tle, żeby nie blokowała wejścia ucznia
+    syncProgress(st);
+  } catch (e) {
+    console.error('Błąd logowania ucznia:', e);
+    err.textContent = 'Wystąpił błąd podczas otwierania klasy: ' + e.message;
+    err.hidden = false;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Wejdź do klasy';
+    }
+  }
+}
+
 
     function renderSm2(cls, st) {
       const w = cls.words[0];
